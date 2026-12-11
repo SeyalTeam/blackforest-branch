@@ -113,6 +113,15 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   List<_ChatMessage> _messages = const [];
   List<_ChatMessage> _optimisticMessages = const [];
   Map<String, _MessageReceiptSummary> _outgoingReceiptsByMessageId = const {};
+  Map<String, Map<String, dynamic>> _liveVerificationByRecordKey = const {};
+
+  static const Map<String, String> _reportCollectionEndpoints = {
+    'raw_material': 'raw-material-billings',
+    'dealer_billing': 'dealer-billings',
+    'expense': 'expenses',
+    'closing_entry': 'closing-entries',
+    'return_order': 'return-orders',
+  };
 
   Timer? _pollTimer;
   bool _isBootstrapping = true;
@@ -393,6 +402,12 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           token: token,
           messages: messages,
           receiptsByMessageId: staffReceiptsByMessageId,
+        ),
+      );
+      unawaited(
+        _fetchRejectionCardStatuses(
+          token: token,
+          messages: messages,
         ),
       );
     } catch (error) {
@@ -1077,6 +1092,140 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     );
   }
 
+  String? _rejectionRoleKey(String roleLabel) {
+    final lower = roleLabel.toLowerCase();
+    if (lower.contains('manager')) return 'manager';
+    if (lower.contains('watcher')) return 'watcher';
+    if (lower.contains('accountant')) return 'accountant';
+    return null;
+  }
+
+  String _formatVerificationStatusLabel(String rawStatus) {
+    switch (rawStatus.toLowerCase().trim()) {
+      case 'verified':
+      case 'approved':
+        return 'Approved';
+      case 'rejected':
+        return 'Rejected';
+      case 'skipped':
+        return 'Skipped';
+      case 'pending':
+      default:
+        return 'Pending';
+    }
+  }
+
+  String _resolveRawStepStatus(Map<String, dynamic> meta) {
+    final reportType = _stringValue(meta['reportType']) ?? '';
+    final recordId = _stringValue(meta['recordId']) ?? '';
+    final ver = _liveVerificationByRecordKey['$reportType:$recordId'];
+    if (ver == null) return 'rejected';
+
+    final rejectedByRole = _stringValue(meta['rejectedByRole']) ?? '';
+    final roleKey = _rejectionRoleKey(rejectedByRole);
+    if (roleKey != null) {
+      final step = ver[roleKey];
+      if (step is Map) {
+        final stepStatus = _stringValue(step['status']);
+        if (stepStatus != null) return stepStatus.toLowerCase();
+      }
+    }
+    return (_stringValue(ver['overallStatus']) ?? 'pending').toLowerCase();
+  }
+
+  Future<void> _fetchRejectionCardStatuses({
+    required String token,
+    required List<_ChatMessage> messages,
+  }) async {
+    final idsByReportType = <String, Set<String>>{};
+    for (final msg in messages) {
+      final meta = msg.metadata;
+      if (meta == null || _stringValue(meta['kind']) != 'report_rejection') {
+        continue;
+      }
+      final reportType = _stringValue(meta['reportType']) ?? '';
+      final recordId = _stringValue(meta['recordId']) ?? '';
+      if (!_reportCollectionEndpoints.containsKey(reportType) || recordId.isEmpty) {
+        continue;
+      }
+      idsByReportType.putIfAbsent(reportType, () => <String>{}).add(recordId);
+    }
+
+    if (idsByReportType.isEmpty) return;
+
+    final updated = Map<String, Map<String, dynamic>>.from(_liveVerificationByRecordKey);
+    await Future.wait(
+      idsByReportType.entries.map((entry) async {
+        final reportType = entry.key;
+        final endpoint = _reportCollectionEndpoints[reportType];
+        final ids = entry.value.toList(growable: false);
+        if (endpoint == null || ids.isEmpty) return;
+
+        final fetchedIds = <String>{};
+        try {
+          final queryParams = <String, String>{
+            'limit': ids.length.clamp(1, 200).toString(),
+            'depth': '0',
+          };
+          for (var i = 0; i < ids.length; i++) {
+            queryParams['where[id][in][$i]'] = ids[i];
+          }
+          final res = await http
+              .get(
+                _apiUri('/api/$endpoint', queryParameters: queryParams),
+                headers: _authHeaders(token),
+              )
+              .timeout(const Duration(seconds: 6));
+          if (res.statusCode == 200) {
+            final json = _decodeResponse(res);
+            final docs = json?['docs'];
+            if (docs is List) {
+              for (final rawDoc in docs) {
+                if (rawDoc is! Map) continue;
+                final docId = (rawDoc['id'] ?? rawDoc['_id'])?.toString().trim() ?? '';
+                final ver = rawDoc['verification'];
+                if (docId.isNotEmpty) {
+                  fetchedIds.add(docId);
+                  if (ver is Map) {
+                    updated['$reportType:$docId'] = Map<String, dynamic>.from(ver);
+                  }
+                }
+              }
+            }
+          }
+        } catch (_) {}
+
+        final missingIds = ids.where((id) => !fetchedIds.contains(id)).toList();
+        if (missingIds.isNotEmpty) {
+          await Future.wait(
+            missingIds.map((id) async {
+              try {
+                final res = await http
+                    .get(
+                      _apiUri('/api/$endpoint/$id', queryParameters: {'depth': '0'}),
+                      headers: _authHeaders(token),
+                    )
+                    .timeout(const Duration(seconds: 4));
+                if (res.statusCode != 200) return;
+                final json = _decodeResponse(res);
+                final doc = json?['doc'] is Map ? json!['doc'] as Map : json;
+                final ver = doc?['verification'];
+                if (ver is Map) {
+                  updated['$reportType:$id'] = Map<String, dynamic>.from(ver);
+                }
+              } catch (_) {}
+            }),
+          );
+        }
+      }),
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _liveVerificationByRecordKey = updated;
+    });
+  }
+
   Widget _buildReportRejectionCard(Map<String, dynamic> meta) {
     final reportLabel = _stringValue(meta['reportLabel']) ?? 'Report';
     final assistantName = _stringValue(meta['assistantName']) ?? 'Sarah';
@@ -1086,18 +1235,57 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     final dealerName = _stringValue(meta['dealerName']);
     final itemSummary = _stringValue(meta['itemSummary']);
     final rejectedByRole = _stringValue(meta['rejectedByRole']) ?? 'Verifier';
-    final rejectedByName = _stringValue(meta['rejectedByName']);
     final rejectionNotes =
         _stringValue(meta['rejectionNotes']) ?? 'No remarks provided.';
     final billDateRaw = _stringValue(meta['billDate']);
     final parsedBillDate = billDateRaw != null ? _parseDate(billDateRaw) : null;
 
+    final rawStepStatus = _resolveRawStepStatus(meta);
+    final stepStatusLabel = _formatVerificationStatusLabel(rawStepStatus);
+
+    final Color accentColor;
+    final Color cardBgColor;
+    final Color headerBgColor;
+    final Color borderColor;
+    final Color headerTextColor;
+    final String badgeText;
+
+    if (rawStepStatus == 'verified' || rawStepStatus == 'approved') {
+      accentColor = const Color(0xFF059669);
+      cardBgColor = const Color(0xFFF0FDF4);
+      headerBgColor = const Color(0xFFDCFCE7);
+      borderColor = const Color(0xFF86EFAC);
+      headerTextColor = const Color(0xFF065F46);
+      badgeText = 'APPROVED';
+    } else if (rawStepStatus == 'pending') {
+      accentColor = const Color(0xFFD97706);
+      cardBgColor = const Color(0xFFFFFBEB);
+      headerBgColor = const Color(0xFFFEF3C7);
+      borderColor = const Color(0xFFFCD34D);
+      headerTextColor = const Color(0xFF92400E);
+      badgeText = 'PENDING';
+    } else if (rawStepStatus == 'skipped') {
+      accentColor = const Color(0xFF4B5563);
+      cardBgColor = const Color(0xFFF9FAFB);
+      headerBgColor = const Color(0xFFF3F4F6);
+      borderColor = const Color(0xFFD1D5DB);
+      headerTextColor = const Color(0xFF374151);
+      badgeText = 'SKIPPED';
+    } else {
+      accentColor = const Color(0xFFDC2626);
+      cardBgColor = const Color(0xFFFFF5F5);
+      headerBgColor = const Color(0xFFFEE2E2);
+      borderColor = const Color(0xFFFCA5A5);
+      headerTextColor = const Color(0xFF991B1B);
+      badgeText = 'REJECTED';
+    }
+
     return Container(
       margin: const EdgeInsets.only(top: 2, bottom: 2),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF5F5),
+        color: cardBgColor,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFFCA5A5), width: 1.1),
+        border: Border.all(color: borderColor, width: 1.1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1105,21 +1293,21 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: const BoxDecoration(
-              color: Color(0xFFFEE2E2),
-              borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
+            decoration: BoxDecoration(
+              color: headerBgColor,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
             ),
             child: Row(
               children: [
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFDC2626),
+                    color: accentColor,
                     borderRadius: BorderRadius.circular(4),
                   ),
-                  child: const Text(
-                    'REJECTED',
-                    style: TextStyle(
+                  child: Text(
+                    badgeText,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
@@ -1131,10 +1319,10 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                 Expanded(
                   child: Text(
                     reportLabel,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFF991B1B),
+                      color: headerTextColor,
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -1182,23 +1370,45 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           ),
           Container(
             padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
-            decoration: const BoxDecoration(
-              color: Color(0xFFFEF2F2),
-              border: Border(top: BorderSide(color: Color(0xFFFECACA))),
-              borderRadius: BorderRadius.vertical(bottom: Radius.circular(9)),
+            decoration: BoxDecoration(
+              color: cardBgColor,
+              border: Border(top: BorderSide(color: borderColor)),
+              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(9)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  rejectedByName != null && rejectedByName.isNotEmpty
-                      ? 'Rejected by $rejectedByRole ($rejectedByName)'
-                      : 'Rejected by $rejectedByRole',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFFB91C1C),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Rejected by $rejectedByRole',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: headerTextColor,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: accentColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: accentColor.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: Text(
+                        '$rejectedByRole: $stepStatusLabel',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: headerTextColor,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 3),
                 Text(
