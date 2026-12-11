@@ -46,10 +46,18 @@ enum PageType {
 enum _StockAlertDialogAction { acknowledge, updateOutOfStock }
 
 class CommonScaffold extends StatefulWidget {
+  static const String _sarahAvatarAsset = 'assets/images/lady_staff_welcome.png';
   static final ValueNotifier<int> unreadChatNotifier = ValueNotifier<int>(0);
+  static final ValueNotifier<String?> latestUnreadChatMessageNotifier =
+      ValueNotifier<String?>(null);
 
-  static void setUnreadChatCount(int count) {
+  static void setUnreadChatCount(int count, {String? latestMessage}) {
     unreadChatNotifier.value = count;
+    if (count <= 0) {
+      latestUnreadChatMessageNotifier.value = null;
+    } else if (latestMessage != null && latestMessage.trim().isNotEmpty) {
+      latestUnreadChatMessageNotifier.value = latestMessage.trim();
+    }
   }
 
   final String title;
@@ -207,7 +215,8 @@ class _CommonScaffoldState extends State<CommonScaffold> {
 
       final queryParams = <String, String>{
         'limit': '100',
-        'depth': '0',
+        'depth': '1',
+        'sort': '-createdAt',
         'where[recipientAudience][equals]': 'staff',
         'where[status][not_equals]': 'read',
       };
@@ -226,10 +235,24 @@ class _CommonScaffoldState extends State<CommonScaffold> {
 
       if (receiptsRes.statusCode == 200) {
         final data = jsonDecode(receiptsRes.body);
-        final count =
-            data['totalDocs'] as int? ?? (data['docs'] as List?)?.length ?? 0;
+        final docs = (data['docs'] as List?) ?? const [];
+        final count = data['totalDocs'] as int? ?? docs.length;
+
+        String? latestText;
+        for (final rawDoc in docs) {
+          if (rawDoc is! Map<String, dynamic>) continue;
+          final rawMsg = rawDoc['message'];
+          if (rawMsg is Map<String, dynamic>) {
+            final text = rawMsg['text']?.toString().trim();
+            if (text != null && text.isNotEmpty) {
+              latestText = text;
+              break;
+            }
+          }
+        }
+
         if (mounted) {
-          CommonScaffold.setUnreadChatCount(count);
+          CommonScaffold.setUnreadChatCount(count, latestMessage: latestText);
         }
       }
     } catch (e) {
@@ -924,73 +947,225 @@ class _CommonScaffoldState extends State<CommonScaffold> {
                 widget.pageType == PageType.stock ||
                 widget.pageType == PageType.chat)
             ? null
-            : Container(
-                decoration: const BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: Color(0xFFE2E8F0), width: 1.5),
-                  ),
-                ),
-                child: BottomAppBar(
-                  color: Colors.white,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      /// HOME
-                      _buildNavItem(
-                        icon: Icons.home_rounded,
-                        label: "Home",
-                        page: const HomePage(),
-                        type: PageType.home,
-                      ),
-
-                      /// BILLING
-                      _buildNavItem(
-                        icon: Icons.receipt_long_rounded,
-                        label: "Billing",
-                        page: const CategoriesPage(),
-                        type: PageType.billing,
-                      ),
-
-                      /// SCAN
-                      GestureDetector(
-                        onTap: _scanBarcode,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: const [
-                            Icon(
-                              Icons.qr_code_scanner_rounded,
-                              color: Color(0xFF64748B),
-                              size: 32,
+            : ValueListenableBuilder<int>(
+                valueListenable: CommonScaffold.unreadChatNotifier,
+                builder: (context, unreadChatCount, _) {
+                  return ValueListenableBuilder<String?>(
+                    valueListenable:
+                        CommonScaffold.latestUnreadChatMessageNotifier,
+                    builder: (context, latestChatMsg, _) {
+                      final bool showSarahBubble = unreadChatCount > 0;
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (showSarahBubble)
+                            _buildSarahSpeechBubble(
+                              unreadCount: unreadChatCount,
+                              previewMessage: latestChatMsg,
+                              onTap: () {
+                                _resetTimer();
+                                Navigator.pushAndRemoveUntil(
+                                  context,
+                                  _createRoute(const ChatPage()),
+                                  (route) => false,
+                                );
+                              },
                             ),
-                            Text(
-                              "Scan",
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: Color(0xFF64748B),
-                                fontWeight: FontWeight.w600,
+                          Container(
+                            decoration: const BoxDecoration(
+                              border: Border(
+                                top: BorderSide(
+                                  color: Color(0xFFE2E8F0),
+                                  width: 1.5,
+                                ),
                               ),
                             ),
-                          ],
-                        ),
-                      ),
+                            child: BottomAppBar(
+                              color: Colors.white,
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceAround,
+                                children: [
+                                  /// HOME
+                                  _buildNavItem(
+                                    icon: Icons.home_rounded,
+                                    label: "Home",
+                                    page: const HomePage(),
+                                    type: PageType.home,
+                                  ),
 
-                      /// CHAT
-                      ValueListenableBuilder<int>(
-                        valueListenable: CommonScaffold.unreadChatNotifier,
-                        builder: (context, unreadCount, _) {
-                          return _buildNavItem(
-                            icon: Icons.forum_rounded,
-                            label: "Chat",
-                            page: const ChatPage(),
-                            type: PageType.chat,
-                            badgeCount: unreadCount,
-                          );
-                        },
+                                  /// BILLING
+                                  _buildNavItem(
+                                    icon: Icons.receipt_long_rounded,
+                                    label: "Billing",
+                                    page: const CategoriesPage(),
+                                    type: PageType.billing,
+                                  ),
+
+                                  /// SCAN
+                                  GestureDetector(
+                                    onTap: _scanBarcode,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: const [
+                                        Icon(
+                                          Icons.qr_code_scanner_rounded,
+                                          color: Color(0xFF64748B),
+                                          size: 32,
+                                        ),
+                                        Text(
+                                          "Scan",
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: Color(0xFF64748B),
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+
+                                  /// ASK SARAH
+                                  _buildNavItem(
+                                    icon: Icons.forum_rounded,
+                                    label: "Ask Sarah",
+                                    avatarAsset:
+                                        CommonScaffold._sarahAvatarAsset,
+                                    page: const ChatPage(),
+                                    type: PageType.chat,
+                                    badgeCount: unreadChatCount,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  );
+                },
+              ),
+      ),
+    );
+  }
+
+  Widget _buildSarahSpeechBubble({
+    required int unreadCount,
+    String? previewMessage,
+    required VoidCallback onTap,
+  }) {
+    final String preview =
+        (previewMessage != null && previewMessage.trim().isNotEmpty)
+            ? previewMessage.trim()
+            : 'You have $unreadCount new message${unreadCount > 1 ? 's' : ''}';
+    const Color magenta = Color(0xFFD90479);
+
+    return Container(
+      color: Colors.transparent,
+      padding: const EdgeInsets.fromLTRB(14, 4, 12, 0),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: GestureDetector(
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 255),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFFFFFBF5), Color(0xFFF3E8FF)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: magenta,
+                      width: 1.6,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.22),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                      BoxShadow(
+                        color: const Color(0xFFEC4899).withValues(alpha: 0.22),
+                        blurRadius: 10,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: const BoxDecoration(
+                              color: magenta,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          const Text(
+                            'Sarah',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                              color: magenta,
+                              letterSpacing: 0.2,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Icon(
+                            Icons.arrow_forward_ios_rounded,
+                            size: 10,
+                            color: magenta,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        preview,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF210A3A),
+                          height: 1.25,
+                        ),
                       ),
                     ],
                   ),
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.only(right: 32),
+                child: CustomPaint(
+                  size: const Size(16, 8),
+                  painter: const _SarahBubbleTailPainter(
+                    fillColor: Color(0xFFF3E8FF),
+                    borderColor: magenta,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1000,6 +1175,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
     required String label,
     required Widget page,
     required PageType type,
+    String? avatarAsset,
     int badgeCount = 0,
   }) {
     final bool isSelected = widget.pageType == type;
@@ -1021,7 +1197,18 @@ class _CommonScaffoldState extends State<CommonScaffold> {
           Stack(
             clipBehavior: Clip.none,
             children: [
-              Icon(icon, size: 32, color: itemColor),
+              if (avatarAsset != null)
+                Image.asset(
+                  avatarAsset,
+                  width: 34,
+                  height: 30,
+                  fit: BoxFit.contain,
+                  alignment: Alignment.bottomCenter,
+                  errorBuilder: (_, __, ___) =>
+                      Icon(icon, size: 32, color: itemColor),
+                )
+              else
+                Icon(icon, size: 32, color: itemColor),
               if (badgeCount > 0)
                 Positioned(
                   right: -6,
@@ -1116,4 +1303,42 @@ class _ScannerDialogState extends State<ScannerDialog> {
       ),
     );
   }
+}
+
+class _SarahBubbleTailPainter extends CustomPainter {
+  final Color fillColor;
+  final Color borderColor;
+
+  const _SarahBubbleTailPainter({
+    required this.fillColor,
+    required this.borderColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fillPath = Path()
+      ..moveTo(0, -1)
+      ..lineTo(size.width / 2, size.height)
+      ..lineTo(size.width, -1)
+      ..close();
+    canvas.drawPath(fillPath, Paint()..color = fillColor);
+
+    final strokePath = Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width / 2, size.height)
+      ..lineTo(size.width, 0);
+    canvas.drawPath(
+      strokePath,
+      Paint()
+        ..color = borderColor
+        ..strokeWidth = 1.6
+        ..style = PaintingStyle.stroke
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _SarahBubbleTailPainter oldDelegate) =>
+      oldDelegate.fillColor != fillColor ||
+      oldDelegate.borderColor != borderColor;
 }

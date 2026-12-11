@@ -1,7 +1,7 @@
 import 'dart:async';
 
-const String apiHostPrimary = 'blackforest-api.vseyal.com';
-const String apiHostFallback = 'blackforest-api.vseyal.com';
+const String apiHostPrimary = 'app.theblackforestcakes.com';
+const String apiHostFallback = 'app.theblackforestcakes.com';
 
 String _normalizeHost(String? value) {
   var normalized = (value ?? '').trim().toLowerCase();

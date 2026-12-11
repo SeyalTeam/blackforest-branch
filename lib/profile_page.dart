@@ -220,7 +220,7 @@ class _ProfilePageState extends State<ProfilePage> {
         ? normalizedInput
         : '/$normalizedInput';
 
-    return 'https://blackforest-api.vseyal.com$relative';
+    return 'https://app.theblackforestcakes.com$relative';
   }
 
   Future<void> _fetchEmployeeProfile() async {

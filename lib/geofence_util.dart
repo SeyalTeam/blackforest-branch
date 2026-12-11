@@ -195,7 +195,10 @@ class GeofenceUtil {
               lngD,
             );
 
-            final branchName = loc['name'] ?? loc['branchName'] ?? '';
+            final branchName = loc['name'] ??
+                loc['branchName'] ??
+                (loc['branch'] is Map ? (loc['branch']['name'] ?? loc['branch']['branchName']) : null) ??
+                '';
             final branchId = (loc['branch'] is Map ? loc['branch']['id'] : loc['branch'])
                     ?.toString() ??
                 loc['branchId']?.toString() ??

@@ -521,6 +521,16 @@ class _LoginPageState extends State<LoginPage> {
             return;
           }
 
+          final rawUserName =
+              (user['name'] ?? user['username'] ?? '').toString().trim();
+          final storedUserName = prefs.getString('userName');
+          if (rawUserName.isNotEmpty &&
+              (storedUserName == null || storedUserName.isEmpty)) {
+            await prefs.setString('userName', rawUserName);
+            await prefs.setString('user_name', rawUserName);
+            await prefs.setString('employee_name', rawUserName);
+          }
+
           if (mounted) {
             Navigator.of(context).pushReplacement(
               MaterialPageRoute(

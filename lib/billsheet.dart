@@ -2935,7 +2935,7 @@ class _BillSheetPageState extends State<BillSheetPage> {
         bool canUpdate() {
           final now = DateTime.now();
           final diff = now.difference(bill.createdAt);
-          return diff.inMinutes < 5;
+          return diff.inMinutes < 30;
         }
 
         return StatefulBuilder(
@@ -2981,7 +2981,7 @@ class _BillSheetPageState extends State<BillSheetPage> {
 
                       if (!canUpdate()) {
                         _showMessage(
-                          "Cannot update payment method after 5 minutes.",
+                          "Cannot update payment method after 30 minutes.",
                         );
                         return;
                       }
@@ -3473,17 +3473,50 @@ class _BillSheetPageState extends State<BillSheetPage> {
                       ? Center(
                           child: Text("No bills for selected waiter/table"),
                         )
-                      : GridView.builder(
-                          padding: EdgeInsets.all(16),
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 3,
-                                childAspectRatio: 1,
-                                crossAxisSpacing: 10,
-                                mainAxisSpacing: 10,
-                              ),
-                          itemCount: filteredBills.length,
-                          itemBuilder: (_, i) {
+                      : LayoutBuilder(
+                          builder: (context, constraints) {
+                            final isLandscape =
+                                MediaQuery.of(context).orientation ==
+                                Orientation.landscape;
+                            final width = constraints.maxWidth;
+
+                            final int crossAxisCount;
+                            final double childAspectRatio;
+
+                            if (isLandscape) {
+                              // Horizontal (Landscape): 6 columns on tablets for 3 rows (18 bills)
+                              if (width >= 600) {
+                                crossAxisCount = 6;
+                                childAspectRatio = 1.3;
+                              } else {
+                                crossAxisCount = 3;
+                                childAspectRatio = 1.15;
+                              }
+                            } else {
+                              // Vertical (Portrait): 3 to 4 columns on tablets, 2 on phones
+                              if (width >= 750) {
+                                crossAxisCount = 4;
+                                childAspectRatio = 1.25;
+                              } else if (width >= 500) {
+                                crossAxisCount = 3;
+                                childAspectRatio = 1.25;
+                              } else {
+                                crossAxisCount = 2;
+                                childAspectRatio = 1.1;
+                              }
+                            }
+
+                            return GridView.builder(
+                              padding: EdgeInsets.all(16),
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: crossAxisCount,
+                                    childAspectRatio: childAspectRatio,
+                                    crossAxisSpacing: 10,
+                                    mainAxisSpacing: 10,
+                                  ),
+                              itemCount: filteredBills.length,
+                              itemBuilder: (_, i) {
                             final bill = filteredBills[i];
                             final status = bill.status.toLowerCase();
                             final isSettled = status == 'settled';
@@ -3773,7 +3806,9 @@ class _BillSheetPageState extends State<BillSheetPage> {
                               ),
                             );
                           },
-                        ),
+                        );
+                      },
+                    ),
                 ),
               ],
             ),
